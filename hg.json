@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "manifest": {
+    "schemaVersion": 1,
+    "id": "com.hghubx.avtoday",
+    "name": "avtoday",
+    "version": "1.0.1",
+    "apiVersion": "1",
+    "description": "avtoday：分类、搜索、详情与 HLS 播放（HPP 单文件插件移植到 HGhubX 纯壳）。",
+    "author": "community",
+    "runtime": {
+      "kind": "quickjs",
+      "entry": "inline"
+    },
+    "network": {
+      "origins": [
+        "https://avtoday.io"
+      ],
+      "mediaOrigins": [
+        "https://avtoday.io"
+      ]
+    },
+    "capabilities": {
+      "home": true,
+      "search": true,
+      "catalog": {
+        "categories": true
+      },
+      "detail": {
+        "episodes": true
+      },
+      "playback": {
+        "hls": true,
+        "mp4": false,
+        "subtitles": false
+      }
+    },
+    "links": {}
+  },
+  "code": "// HGhubX pure-shell plugin for avtoday.io (host.* API contract).\n// Ported from the HPP 1.0 single-file plugin (hg.* API) at\n//   https://raw.githubusercontent.com/CoderL98/hghub-plugins/main/plugins/avtoday.js\n// The host.* runtime is synchronous: host.fetch(...), host.htmlQuery(html, selector).\n\nconst SITE = \"https://avtoday.io\";\nconst UA = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36\";\n\nfunction baseOrigin() {\n  const b = String(host.info.baseUrl || (host.info.origins && host.info.origins[0]) || \"\").replace(/\\/+$/, \"\");\n  return b || SITE;\n}\n\nfunction headers(extra) {\n  return Object.assign({ \"User-Agent\": UA, Referer: baseOrigin() + \"/\" }, extra || {});\n}\n\nfunction fail(message) {\n  throw new Error(message);\n}\n\nfunction fetchHtml(url, extra) {\n  const res = host.fetch({ method: \"GET\", url, headers: headers(extra) });\n  if (!res || !res.ok) fail(\"页面暂时不可用（HTTP \" + (res && res.status) + \"）\");\n  return res.text;\n}\n\nfunction absUrl(href) {\n  if (!href) return \"\";\n  if (/^https?:\\/\\//i.test(href)) return href;\n  if (href.startsWith(\"//\")) return \"https:\" + href;\n  const o = baseOrigin();\n  return href.startsWith(\"/\") ? o + href : o + \"/\" + href;\n}\n\nfunction pathId(href) {\n  try {\n    const u = new URL(absUrl(href));\n    return u.pathname.replace(/\\/$/, \"\");\n  } catch (_) {\n    return String(href || \"\");\n  }\n}\n\nfunction pageOf(cursor) {\n  const n = parseInt(cursor || \"1\", 10);\n  return Number.isFinite(n) && n > 0 ? n : 1;\n}\n\nfunction nodes(html, selector) {\n  const r = host.htmlQuery(html, selector);\n  return Array.isArray(r) ? r : [];\n}\n\nfunction parseCards(html) {\n  const items = [];\n  const cards = nodes(html, \".thumbnail\");\n  for (let i = 0; i < cards.length; i++) {\n    const a = nodes(cards[i].html, \".video-title a\")[0];\n    const title = a && a.text;\n    if (!title || title.indexOf(\"[廣告]\") >= 0) continue;\n    const href = a.attrs && a.attrs.href;\n    if (!href) continue;\n    const preview = nodes(cards[i].html, \".preview-video\")[0];\n    const style = preview && preview.attrs && preview.attrs.style;\n    const coverM = style && style.match(/url\\('(.*?)'\\)/);\n    const tag = nodes(cards[i].html, \".video-tag\")[0];\n    const item = { id: pathId(href), title: String(title).trim(), type: \"movie\" };\n    if (coverM) item.cover = absUrl(coverM[1]);\n    if (tag) {\n      const note = String(tag.text || \"\").trim();\n      if (note) item.badge = note.slice(0, 8);\n    }\n    items.push(item);\n  }\n  return items;\n}\n\nfunction loadTabs() {\n  const html = fetchHtml(baseOrigin() + \"/catalog\");\n  const slides = nodes(html, \".swiper-wrapper > .swiper-slide\");\n  const items = [];\n  for (let i = 0; i < slides.length; i++) {\n    const nameEl = nodes(slides[i].html, \".btn-categories__title\")[0];\n    const a = nodes(slides[i].html, \"a.btn-categories\")[0];\n    const name = nameEl ? String(nameEl.text || \"\").trim() : \"\";\n    const href = a && a.attrs && a.attrs.href;\n    if (!name || !href) continue;\n    items.push({ id: absUrl(href), label: name });\n  }\n  return items.length ? items : [{ id: baseOrigin() + \"/catalog\", label: \"目录\" }];\n}\n\nfunction pageResult(items, page) {\n  return { items, next: items.length ? String(page + 1) : null };\n}\n\nmodule.exports = {\n  init() {\n    return { ok: true, base: baseOrigin() };\n  },\n\n  home({ page = 1 } = {}) {\n    const html = fetchHtml(baseOrigin() + \"/\");\n    return {\n      items: [{ id: \"latest\", title: \"最新\", layout: \"grid\", items: parseCards(html) }],\n      next: null,\n    };\n  },\n\n  category({ cate, page = 1, cursor } = {}) {\n    const p = pageOf(cursor || page);\n    const cat = (cate && String(cate)) || baseOrigin() + \"/\";\n    let url = absUrl(cat);\n    if (p > 1) url += (url.indexOf(\"?\") >= 0 ? \"&\" : \"?\") + \"page=\" + p;\n    const html = fetchHtml(url);\n    return pageResult(parseCards(html), p);\n  },\n\n  categories() {\n    return loadTabs();\n  },\n\n  search({ q = \"\", page = 1, cursor } = {}) {\n    const query = String(q || \"\").trim();\n    if (!query) return { items: [], next: null };\n    const p = pageOf(cursor || page);\n    const html = fetchHtml(baseOrigin() + \"/search?s=\" + encodeURIComponent(query) + \"&page=\" + p);\n    return pageResult(parseCards(html), p);\n  },\n\n  detail({ id } = {}) {\n    if (!id) fail(\"缺少作品 ID\");\n    const url = absUrl(id);\n    const html = fetchHtml(url);\n    const titleEl = nodes(html, \"h1\")[0] || nodes(html, \".video-title\")[0];\n    const title = titleEl ? String(titleEl.text || \"\").trim() : String(id);\n    return {\n      id: pathId(id),\n      title,\n      type: \"movie\",\n      playlists: [\n        {\n          id: \"main\",\n          label: \"默认\",\n          episodes: [{ id: pathId(id), index: 1, episodeNumber: 1, label: \"播放\" }],\n        },\n      ],\n    };\n  },\n\n  playback({ episodeId, id } = {}) {\n    const eid = episodeId || id;\n    if (!eid) fail(\"缺少分集 ID\");\n    const pageUrl = absUrl(eid);\n    const code = (pageUrl.split(\"/video/\")[1] || \"\").replace(/\\/$/, \"\");\n    if (!code) fail(\"作品编号无效\");\n    const playerUrl = baseOrigin() + \"/player?s=\" + encodeURIComponent(code);\n    const html = fetchHtml(playerUrl, { Referer: pageUrl });\n    const m = html.match(/m3u8_url\\s+=\\s+'(.+)'/);\n    if (!m) fail(\"未解析到播放地址\");\n    return {\n      streams: [\n        {\n          url: m[1],\n          kind: \"media\",\n          format: \"hls\",\n          headers: { \"User-Agent\": UA, Referer: playerUrl + \"/\" },\n        },\n      ],\n    };\n  },\n\n  discoverMirrors() {\n    const origins = host.info.origins || [];\n    return origins.map((o) => ({ url: String(o).replace(/\\/+$/, \"\"), label: \"主站\", default: true }));\n  },\n};\n",
+  "updateUrls": [
+    "https://cdn.jsdelivr.net/npm/hghg-avtoday@latest/hg.json",
+    "https://fastly.jsdelivr.net/npm/hghg-avtoday@latest/hg.json"
+  ]
+}
